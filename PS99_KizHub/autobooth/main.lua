@@ -436,6 +436,7 @@ end
 
 local IDs = {}
 local function GrabIDs(PlaceId)
+    table.clear(IDs)
     if UI["Only Pro"] and CanUsePro then
         if table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) then
             PlaceId = PETSGO.Pro
@@ -453,7 +454,7 @@ local function GrabIDs(PlaceId)
         local Servers = FileSettings.CanJoinServers
         for Name, Server in next, Servers do
             if type(Server) ~= "table" then continue end
-            table.insert(IDs, {PlaceID = Server.PlaceID, JobID = Server.JobID})
+            table.insert(IDs, {PlaceID = Server.PlaceID, JobID = Server.JobID, Playing = tonumber(Server.Playing or Server.playing) or 0})
         end
         if Servers.HaveJoined >= 5 or (os.time() - Servers.Time) >= 300 then
             Servers = nil
@@ -481,9 +482,11 @@ local function GrabIDs(PlaceId)
         Cursor = nil
     end
     if Site.data then
-        for _,Server in next, Site.data do
-            if Server.maxPlayers > Server.playing and Server.id ~= game.JobId and Server.playing >= (FileSettings.Sniper and 5 or 15) then
-                table.insert(IDs, {PlaceID = PlaceId or game.PlaceId, JobID = Server.id})
+        for _, Server in next, Site.data do
+            local Playing = tonumber(Server.playing)
+            local MaxPlayers = tonumber(Server.maxPlayers)
+            if Playing and MaxPlayers and MaxPlayers > Playing and Server.id ~= game.JobId and Playing >= (FileSettings.Sniper and 5 or 15) then
+                table.insert(IDs, {PlaceID = PlaceId or game.PlaceId, JobID = Server.id, Playing = Playing})
             end
         end
     elseif Site.errors and Site.errors[1] and Site.errors[1].message == "Too many requests" then
@@ -499,25 +502,60 @@ local function GrabIDs(PlaceId)
     return Save()
 end
 local function Serverhop(NotPlaza)
-    repeat task.wait() until (((os.time() - StartingTime) >= UI["Teleport Delay"]) or NotPlaza) and #IDs >= 1
+    while #IDs == 0 do
+        warn("[Plaza Plus]: No eligible servers found; retrying server list...")
+        task.wait(10)
+        GrabIDs()
+    end
+    repeat task.wait() until ((os.time() - StartingTime) >= UI["Teleport Delay"]) or NotPlaza
     while task.wait() do
-        local RandomServer = IDs[Random.new():NextInteger(1, #IDs)]
         if not FileSettings.LastJoinedServers then
             FileSettings.LastJoinedServers = {}
         end
         local Servers = FileSettings.LastJoinedServers
-        if table.find(Servers, RandomServer.JobID) then
-            continue
+        local Candidates = {}
+        local MostPlayers = -1
+        for _, Server in ipairs(IDs) do
+            if not table.find(Servers, Server.JobID) then
+                local Playing = tonumber(Server.Playing) or 0
+                if Playing > MostPlayers then
+                    MostPlayers = Playing
+                    table.clear(Candidates)
+                end
+                if Playing == MostPlayers then
+                    table.insert(Candidates, Server)
+                end
+            end
         end
+        if #Candidates == 0 then
+            table.clear(Servers)
+            MostPlayers = -1
+            for _, Server in ipairs(IDs) do
+                local Playing = tonumber(Server.Playing) or 0
+                if Playing > MostPlayers then
+                    MostPlayers = Playing
+                    table.clear(Candidates)
+                end
+                if Playing == MostPlayers then
+                    table.insert(Candidates, Server)
+                end
+            end
+        end
+        local RandomServer = Candidates[math.random(1, #Candidates)]
         if #Servers >= 7 then
-            table.remove(Servers, table.find(Servers, Servers[1]))
+            table.remove(Servers, 1)
         end
         table.insert(Servers, RandomServer.JobID)
         FileSettings.LastJoinedServers = Servers
         Save()
         
-        TeleportService:TeleportToPlaceInstance(RandomServer.PlaceID, RandomServer.JobID, LocalPlayer)        
-		task.wait(1.5)
+        local Success, Error = pcall(function()
+            TeleportService:TeleportToPlaceInstance(RandomServer.PlaceID, RandomServer.JobID, LocalPlayer)
+        end)
+        if not Success then
+            warn("[Plaza Plus]: Teleport failed:", Error)
+        end
+        task.wait(1.5)
     end
 end
 if not table.find({PS99.Normal, PS99.Pro, PETSGO.Normal, PETSGO.Pro}, game.PlaceId) then
@@ -532,8 +570,8 @@ if not table.find({PS99.Normal, PS99.Pro, PETSGO.Normal, PETSGO.Pro}, game.Place
 end
 task.spawn(function()
     if UI["Teleport Delay"] then
-        while task.wait(UI["Teleport Delay"] + 120) and UI["Switch Servers"] and FileSettings.Sniper do
-            warn("[Plaza Plus]: +120s delay override, serverhopping...")
+        while task.wait(UI["Teleport Delay"]) and UI["Switch Servers"] and FileSettings.Sniper do
+            warn("[Plaza Plus]: Teleport delay reached, serverhopping...")
             GrabIDs()
             Serverhop()
         end
@@ -610,15 +648,15 @@ end
 local function GenerateFindInfo(Name, Data)
     local FindInfo = {Class, Rainbow, Golden, Shiny, Tier, ID, Display, AllTypes}
     FindInfo.ID = Name
-    FindInfo.AllTypes = Data and Data.AllTypes and Data.AllTypes or nil
-    FindInfo.AllTiers = Data and Data.AllTiers and Datal.AllTiers or nil
+    FindInfo.AllTypes = Data and Data.AllTypes == true or nil
+    FindInfo.AllTiers = Data and Data.AllTiers == true or nil
     
     if not Name:find("Board") and not Name:find("Gem") then
         local RainbowPosition = Name:find("Rainbow")
         local HugePosition = Name:find("Huge")
-        FindInfo.Rainbow = (RainbowPosition and (not HugePosition or RainbowPosition < HugePosition)) and true
-        FindInfo.Golden = Name:find("Golden") and true
-        FindInfo.Shiny = Name:find("Shiny") and true
+        FindInfo.Rainbow = (Data and Data.Rainbow == true) or ((RainbowPosition and (not HugePosition or RainbowPosition < HugePosition)) and true) or nil
+        FindInfo.Golden = (Data and Data.Golden == true) or (Name:find("Golden") and true) or nil
+        FindInfo.Shiny = (Data and Data.Shiny == true) or (Name:find("Shiny") and true) or nil
         Name = FindInfo.ID:gsub((FindInfo.Rainbow and "Rainbow " or FindInfo.Golden and "Golden ") or "", ""):gsub(FindInfo.Shiny and "Shiny " or "", "")
     end
     if Name:find("RAP Above") or Name:find("Difficulty Above") then
@@ -1646,6 +1684,9 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
     
     local function ProcessItem(Name, Data)
         local FindInfo = GenerateFindInfo(Name, Data)
+        if Data.AllTypes == nil and not FindInfo.Rainbow and not FindInfo.Golden and not FindInfo.Shiny then
+            FindInfo.AllTypes = true
+        end
         local UsedSlots = FindItemsInBooth()
         local MaxSlots = (table.find({PS99.Normal, PS99.Pro}, game.PlaceId) and PlayerSave.Get().BoothSlots) or (4 + UpgradeCmds.GetPower("BiggerBooth"))
 
