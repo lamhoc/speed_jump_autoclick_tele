@@ -161,6 +161,7 @@ local function SetUISettings(Type)
         
         if Name == "Webhook" and Params.Active and Params.URL ~= "" then
             UI["URL"] = Params.URL
+            UI["OutOfHugePingId"] = Params.OutOfHugePingId or "874629513424826409"
         end
         
         if Name == "Kill Switch" then
@@ -1032,6 +1033,76 @@ local function SellerNotification(CurrentInfo)
 	})
 end
 
+local function CountRemainingHuges()
+    local invHuges = 0
+    local boothHuges = 0
+    pcall(function()
+        local petInv = GetInventoryByClass("Pet")
+        if petInv and petInv._byUID then
+            for UID, ItemTable in pairs(petInv._byUID) do
+                local isHuge = ItemTable.IsHuge and ItemTable:IsHuge() or false
+                if isHuge then
+                    local isLocked = ItemTable._data and ItemTable._data["_lk"]
+                    local notTradable = (ItemTable.AbstractIsTradable and ItemTable:AbstractIsTradable() == false)
+                        or (ItemTable.IsTradable and ItemTable:IsTradable() == false)
+                        or (ItemTable._data and (ItemTable._data["_nt"] == true or ItemTable._data["nt"] == true))
+                        or (ItemTable.ConfigData and ItemTable.ConfigData.tradable == false)
+                    if not isLocked and not notTradable and not BlacklistedUIDs[UID] then
+                        invHuges = invHuges + (ItemTable._data and ItemTable._data["_am"] or 1)
+                    end
+                end
+            end
+        end
+    end)
+    pcall(function()
+        for _, Users in next, Booths do
+            for Username, Booth in next, Users do
+                if tostring(Username):find(LocalPlayer.Name) and type(Booth) == "table" and type(Booth.Listings) == "table" then
+                    for _, PetInfo in next, Booth.Listings do
+                        local item = PetInfo and PetInfo.Item
+                        if item and ((item.IsHuge and item:IsHuge()) or (item._data and tostring(item._data.id or ""):find("Huge"))) then
+                            boothHuges = boothHuges + (item._data and item._data._am or 1)
+                        end
+                    end
+                end
+            end
+        end
+    end)
+    return invHuges, boothHuges
+end
+
+local function SendOutOfHugeNotification()
+    if not UI["URL"] or UI["URL"] == "" then return end
+    local pingId = tostring(UI["OutOfHugePingId"] or "874629513424826409")
+    local Message = {
+        ["username"] = "System Exodus | Plaza Plus",
+        ["avatar_url"] = "https://i.gyazo.com/dbefd0df338c7ff9c08fc85ecea0df94.png",
+        ["content"] = "<@" .. pingId .. ">",
+        ["allowed_mentions"] = { ["users"] = { pingId } },
+        ["embeds"] = {
+            {
+                ["color"] = 15158332,
+                ["title"] = "Acc hết Huge: " .. LocalPlayer.Name,
+                ["description"] = table.concat({
+                    "**Account:** `" .. LocalPlayer.Name .. "`",
+                    "**Huge còn trong túi:** `0`",
+                    "**Huge đang treo Booth:** `0`",
+                    "**Diamonds hiện tại:** `" .. AddSuffix(GetDiamonds()) .. "`",
+                }, "\n"),
+                ["timestamp"] = DateTime.now():ToIsoDate(),
+            },
+        },
+    }
+    pcall(function()
+        request({
+            Url = UI["URL"],
+            Method = "POST",
+            Headers = {["Content-Type"] = "application/json"},
+            Body = HttpService:JSONEncode(Message)
+        })
+    end)
+end
+
 local TempRAP = {}
 local function ProcessItem(CurrentInfo, Data, Booth)
     FindInfo = Data.FindInfo
@@ -1719,10 +1790,29 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
         for _, k in ipairs(NonPriorityKeys) do
             table.insert(Keys, k)
         end
+        local lastHugeCheck = 0
         while task.wait() and Settings.Seller.Active do
             for _, Name in ipairs(Keys) do
                 local Data = Settings.Seller.Items[Name]
                 ProcessItem(Name, Data)
+            end
+            -- Kiem tra het Huge (ca trong tui lan tren booth) -> chi tag Discord 1 lan, tu reset neu duoc bom them Huge
+            if UI["URL"] and (os.time() - lastHugeCheck) >= 15 then
+                lastHugeCheck = os.time()
+                local invH, boothH = CountRemainingHuges()
+                if invH == 0 and boothH == 0 then
+                    if not FileSettings.OutOfHugeNotified then
+                        task.wait(3)
+                        local invH2, boothH2 = CountRemainingHuges()
+                        if invH2 == 0 and boothH2 == 0 then
+                            FileSettings.OutOfHugeNotified = true
+                            SendOutOfHugeNotification()
+                            warn("[Plaza Plus]: Da ban thong bao het Huge cho acc " .. LocalPlayer.Name)
+                        end
+                    end
+                elseif FileSettings.OutOfHugeNotified then
+                    FileSettings.OutOfHugeNotified = false
+                end
             end
             if UI["Booth Runout"] then
                 local BoothCount = FindItemsInBooth()
