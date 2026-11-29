@@ -9,7 +9,6 @@ end
 local PS99 = {Pro = 15588442388, Normal = 15502339080}
 local PETSGO = {Pro = 133783083257328, Normal = 19006211286}
 
-local StartingTime = os.time()
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -154,8 +153,6 @@ local function SetUISettings(Type)
         
         if Name == "Switch Servers" and Params.Active then
             UI["Switch Servers"] = true
-            local Delay = Params.SecondDelay or (Params.MinuteDelay and Params.MinuteDelay * 60) or 300
-            UI["Teleport Delay"] = Delay
             UI["Only Pro"] = Params.OnlyPRO or false
         end
         
@@ -434,6 +431,11 @@ end
     end)
 end
 
+local ClearOwnBoothListings
+local SwitchingServers = false
+local IsServerHopping = false
+local ServerPopulationThreshold = 12
+local ServerPopulationCheckInterval = 30
 local IDs = {}
 local function GrabIDs(PlaceId)
     table.clear(IDs)
@@ -501,13 +503,25 @@ local function GrabIDs(PlaceId)
     }   
     return Save()
 end
-local function Serverhop(NotPlaza)
+local function Serverhop()
+    if IsServerHopping then
+        return
+    end
+    IsServerHopping = true
+    if FileSettings.Seller then
+        SwitchingServers = true
+        if ClearOwnBoothListings then
+            ClearOwnBoothListings()
+        end
+        pcall(function()
+            Library.Network.Invoke("Booths_UnclaimBooth")
+        end)
+    end
     while #IDs == 0 do
         warn("[Plaza Plus]: No eligible servers found; retrying server list...")
         task.wait(10)
         GrabIDs()
     end
-    repeat task.wait() until ((os.time() - StartingTime) >= UI["Teleport Delay"]) or NotPlaza
     while task.wait() do
         if not FileSettings.LastJoinedServers then
             FileSettings.LastJoinedServers = {}
@@ -569,11 +583,16 @@ if not table.find({PS99.Normal, PS99.Pro, PETSGO.Normal, PETSGO.Pro}, game.Place
     return
 end
 task.spawn(function()
-    if UI["Teleport Delay"] then
-        while task.wait(UI["Teleport Delay"]) and UI["Switch Servers"] and FileSettings.Sniper do
-            warn("[Plaza Plus]: Teleport delay reached, serverhopping...")
+    while task.wait(ServerPopulationCheckInterval) do
+        if not UI["Switch Servers"] or (not FileSettings.Seller and not FileSettings.Sniper) then
+            continue
+        end
+        local PlayerCount = #Players:GetPlayers()
+        if PlayerCount < ServerPopulationThreshold then
+            SwitchingServers = true
+            warn("[Plaza Plus]: Low population (" .. tostring(PlayerCount) .. "), hopping to a busier server...")
             GrabIDs()
-            Serverhop()
+            return Serverhop()
         end
     end
 end)
@@ -1467,32 +1486,6 @@ while task.wait() and Settings.Sniper and Settings.Sniper.Active and FileSetting
             ProcessBooth(Booth)
         end
     end
-    if UI["Switch Servers"] then
-        repeat task.wait() until (os.time() - StartingTime) >= UI["Teleport Delay"]
-        if #Servers >= 1 then
-            local RandomPlace = Servers[math.random(1, #Servers)]
-            if not FileSettings.Servers then
-                FileSettings.Servers = {}
-            end
-            if table.find(FileSettings.Servers, RandomPlace.JobID) then
-                continue
-            end
-            if #FileSettings.Servers >= 7 then
-                table.remove(FileSettings.Servers, table.find(FileSettings.Servers, FileSettings.Servers[1]))
-            end
-            table.insert(FileSettings.Servers, RandomPlace.JobID)
-            Save()
-            if FileSettings.Sniper then
-                TeleportService:TeleportToPlaceInstance(RandomPlace.PlaceID, RandomPlace.JobID, LocalPlayer)
-            end
-            task.wait(1.5)
-        else
-            if FileSettings.Sniper then
-                GrabIDs()
-                return Serverhop()
-            end
-        end
-    end
     task.wait(1)
 end
 
@@ -1570,7 +1563,7 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
         local xDistance = math.abs(BoothModel.Pets.Position.X - CenterX)
         return yPriority, xDistance
     end
-    local function ClearOwnBoothListings()
+    ClearOwnBoothListings = function()
         local removed = 0
         pcall(function()
             local listingIds = {}
@@ -1683,6 +1676,9 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
 
     
     local function ProcessItem(Name, Data)
+        if SwitchingServers then
+            return
+        end
         local FindInfo = GenerateFindInfo(Name, Data)
         if Data.AllTypes == nil and not FindInfo.Rainbow and not FindInfo.Golden and not FindInfo.Shiny then
             FindInfo.AllTypes = true
@@ -1902,14 +1898,15 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
                     FileSettings.SellerTime = os.time()
                 end
             end
-            if (UI["Switch Servers"] and UI["Teleport Delay"] and (os.time() - StartingTime) >= UI["Teleport Delay"]) or not FileSettings.Seller then
+            if not FileSettings.Seller then
+                SwitchingServers = true
                 -- Go sach booth truoc khi hop server de server khong luu snapshot RAP cu
                 ClearOwnBoothListings()
                 pcall(function()
                     Library.Network.Invoke("Booths_UnclaimBooth")
                 end)
                 GrabIDs()
-                return Serverhop(true)
+                return Serverhop()
             end
         end
     end)
