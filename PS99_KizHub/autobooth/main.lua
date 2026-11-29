@@ -175,7 +175,9 @@ local function SetUISettings(Type)
                     else
                         minutes = tonumber(tostring(Value):match("^(%d+)"))
                     end
-                    UI["Minutes Timer"] = (minutes or 0) * 60
+                    if minutes and minutes > 0 then
+                        UI["Minutes Timer"] = minutes * 60
+                    end
                 elseif InsideName:find("Diamonds Hit") then
                     local amountStr = InsideName:match("Diamonds Hit:%s*(.+)$")
                     if amountStr then
@@ -1304,7 +1306,7 @@ task.spawn(function()
                 end
             end
         end
-        if UI["Minutes Timer"] then
+        if false and UI["Minutes Timer"] and UI["Minutes Timer"] > 0 then
             if FileSettings.SniperTime then
                 if (os.time() - FileSettings.SniperTime) >= (UI["Minutes Timer"]) and (os.time() - FileSettings.SniperTime) <= 21600 then
                     if UI["Switch To Selling"] and Settings.Seller and Settings.Seller.Active then
@@ -1712,7 +1714,7 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
                     return LocalPlayer:Kick("[Plaza Plus]: Diamonds Reached")
                 end
             end
-            if UI["Minutes Timer"] then
+            if false and UI["Minutes Timer"] and UI["Minutes Timer"] > 0 then
                 if FileSettings.SellerTime then
                     if (os.time() - FileSettings.SellerTime) >= UI["Minutes Timer"] and (os.time() - FileSettings.SellerTime) <= 21600 then
                         if UI["Switch To Sniping"] and Settings.Sniper and Settings.Sniper.Active then
