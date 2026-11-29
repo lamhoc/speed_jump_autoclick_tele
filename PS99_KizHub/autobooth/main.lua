@@ -1458,6 +1458,34 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
         local xDistance = math.abs(BoothModel.Pets.Position.X - CenterX)
         return yPriority, xDistance
     end
+    local function ClearOwnBoothListings()
+        local removed = 0
+        pcall(function()
+            local listingIds = {}
+            for _, Users in next, Booths do
+                for Username, Booth in next, Users do
+                    if tostring(Username):find(LocalPlayer.Name) and type(Booth) == "table" and type(Booth.Listings) == "table" then
+                        for ListingUID, _ in next, Booth.Listings do
+                            table.insert(listingIds, ListingUID)
+                        end
+                    end
+                end
+            end
+            for _, ListingUID in ipairs(listingIds) do
+                pcall(function()
+                    Library.Network.Invoke("Booths_RemoveListing", ListingUID)
+                end)
+                removed = removed + 1
+                task.wait(0.25)
+            end
+        end)
+        if removed > 0 then
+            table.clear(LastUIDs)
+            warn("[Plaza Plus]: Da go " .. tostring(removed) .. " item restore cu -> treo lai theo RAP moi!")
+            task.wait(0.8)
+        end
+    end
+
     local function ClaimOptimalBooth()
         local BoothCandidates = {}
         local CenterX = GetCenterX()
@@ -1482,7 +1510,11 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             return a.Y < b.Y
         end)
         for _, Booth in next, BoothCandidates do
-            local Success, Result = Library.Network.Invoke("Booths_ClaimBooth", Booth.BoothID)
+            -- Khong restore booth cu (truyen false) de tranh dinh RAP cu khi hop server
+            local Success, Result = Library.Network.Invoke("Booths_ClaimBooth", Booth.BoothID, false)
+            if not Success then
+                Success, Result = Library.Network.Invoke("Booths_ClaimBooth", Booth.BoothID)
+            end
             if Success then
                 local Interact = Booth.Model:WaitForChild("Interact", 7)
                 if Interact then
@@ -1497,7 +1529,10 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
     
     ClaimOptimalBooth()
     repeat task.wait() until ClaimedBooths[LocalPlayer]
-    warn("[Plaza Plus]: Booth was claimed, listing items...")   
+    -- Doi 1.2s roi quet go sach moi item bi game tu restore (neu co) de tinh lai RAP moi 100%
+    task.wait(1.2)
+    ClearOwnBoothListings()
+    warn("[Plaza Plus]: Booth was claimed (no restore), listing items with fresh RAP...")   
 
     Library.Network.Fired("Booths: Add History"):Connect(function(Info)
     --ReplicatedStorage.Network["Booths: Add History"].OnClientEvent:Connect(function(Info)
@@ -1734,6 +1769,11 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
                 end
             end
             if (UI["Switch Servers"] and UI["Teleport Delay"] and (os.time() - StartingTime) >= UI["Teleport Delay"]) or not FileSettings.Seller then
+                -- Go sach booth truoc khi hop server de server khong luu snapshot RAP cu
+                ClearOwnBoothListings()
+                pcall(function()
+                    Library.Network.Invoke("Booths_UnclaimBooth")
+                end)
                 GrabIDs()
                 return Serverhop(true)
             end
