@@ -917,10 +917,13 @@ end
 task.spawn(function()
     while task.wait(30) do
         Library.Network.Invoke("Mailbox: Claim All")
-        if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
-            local Cost = GetMailCost()
-            if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
-                Library.Network.Invoke("Mailbox: Send", UI["Diamonds Sendout"].Username, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+        if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" then
+            local targetUser = tostring(UI["Diamonds Sendout"].Username):match("^%s*(.-)%s*$")
+            if targetUser ~= "" and string.lower(targetUser) ~= string.lower(LocalPlayer.Name) and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
+                local Cost = GetMailCost()
+                if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
+                    Library.Network.Invoke("Mailbox: Send", targetUser, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+                end
             end
         end
     end
