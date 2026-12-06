@@ -9,6 +9,7 @@ end
 local PS99 = {Pro = 15588442388, Normal = 15502339080}
 local PETSGO = {Pro = 133783083257328, Normal = 19006211286}
 
+local StartingTime = os.time()
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -153,6 +154,8 @@ local function SetUISettings(Type)
         
         if Name == "Switch Servers" and Params.Active then
             UI["Switch Servers"] = true
+            local Delay = Params.SecondDelay or (Params.MinuteDelay and Params.MinuteDelay * 60) or 300
+            UI["Teleport Delay"] = Delay
             UI["Only Pro"] = Params.OnlyPRO or false
         end
         
@@ -431,11 +434,6 @@ end
     end)
 end
 
-local ClearOwnBoothListings
-local SwitchingServers = false
-local IsServerHopping = false
-local ServerPopulationThreshold = 12
-local ServerPopulationCheckInterval = 30
 local IDs = {}
 local function GrabIDs(PlaceId)
     table.clear(IDs)
@@ -503,25 +501,13 @@ local function GrabIDs(PlaceId)
     }   
     return Save()
 end
-local function Serverhop()
-    if IsServerHopping then
-        return
-    end
-    IsServerHopping = true
-    if FileSettings.Seller then
-        SwitchingServers = true
-        if ClearOwnBoothListings then
-            ClearOwnBoothListings()
-        end
-        pcall(function()
-            Library.Network.Invoke("Booths_UnclaimBooth")
-        end)
-    end
+local function Serverhop(NotPlaza)
     while #IDs == 0 do
         warn("[Plaza Plus]: No eligible servers found; retrying server list...")
         task.wait(10)
         GrabIDs()
     end
+    repeat task.wait() until ((os.time() - StartingTime) >= UI["Teleport Delay"]) or NotPlaza
     while task.wait() do
         if not FileSettings.LastJoinedServers then
             FileSettings.LastJoinedServers = {}
@@ -583,16 +569,11 @@ if not table.find({PS99.Normal, PS99.Pro, PETSGO.Normal, PETSGO.Pro}, game.Place
     return
 end
 task.spawn(function()
-    while task.wait(ServerPopulationCheckInterval) do
-        if not UI["Switch Servers"] or (not FileSettings.Seller and not FileSettings.Sniper) then
-            continue
-        end
-        local PlayerCount = #Players:GetPlayers()
-        if PlayerCount < ServerPopulationThreshold then
-            SwitchingServers = true
-            warn("[Plaza Plus]: Low population (" .. tostring(PlayerCount) .. "), hopping to a busier server...")
+    if UI["Teleport Delay"] then
+        while task.wait(UI["Teleport Delay"]) and UI["Switch Servers"] and FileSettings.Sniper do
+            warn("[Plaza Plus]: Teleport delay reached, serverhopping...")
             GrabIDs()
-            return Serverhop()
+            Serverhop()
         end
     end
 end)
@@ -690,6 +671,9 @@ local function GenerateFindInfo(Name, Data)
     end
     FindInfo.Display = Name
     for Class, List in next, ItemList do
+        if Data and Data.Class and Data.Class ~= Class then
+            continue
+        end
         if ItemList[Class][Name] then
             Data = ItemList[Class][Name]
             FindInfo.Class = Class
@@ -971,18 +955,37 @@ local function GenerateDescription()
     return Adjective .. " " .. Noun
 end
 
-task.spawn(function()
-    while task.wait(30) do
+local function ClaimAllMailSafe()
+    local ok = pcall(function()
         Library.Network.Invoke("Mailbox: Claim All")
-        if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" then
-            local targetUser = tostring(UI["Diamonds Sendout"].Username):match("^%s*(.-)%s*$")
-            if targetUser ~= "" and string.lower(targetUser) ~= string.lower(LocalPlayer.Name) and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
-                local Cost = GetMailCost()
-                if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
-                    Library.Network.Invoke("Mailbox: Send", targetUser, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+    end)
+    if not ok then
+        pcall(function()
+            local net = ReplicatedStorage:FindFirstChild("Network")
+            local rem = net and net:FindFirstChild("Mailbox: Claim All")
+            if rem then
+                rem:InvokeServer()
+            end
+        end)
+    end
+end
+
+task.spawn(function()
+    -- Claim mail immediately on startup, then every 30s (pcall-isolated so the loop never dies)
+    ClaimAllMailSafe()
+    while task.wait(30) do
+        ClaimAllMailSafe()
+        pcall(function()
+            if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" then
+                local targetUser = tostring(UI["Diamonds Sendout"].Username):match("^%s*(.-)%s*$")
+                if targetUser ~= "" and string.lower(targetUser) ~= string.lower(LocalPlayer.Name) and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
+                    local Cost = GetMailCost()
+                    if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
+                        Library.Network.Invoke("Mailbox: Send", targetUser, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+                    end
                 end
             end
-        end
+        end)
     end
 end)
 
@@ -1486,6 +1489,32 @@ while task.wait() and Settings.Sniper and Settings.Sniper.Active and FileSetting
             ProcessBooth(Booth)
         end
     end
+    if UI["Switch Servers"] then
+        repeat task.wait() until (os.time() - StartingTime) >= UI["Teleport Delay"]
+        if #Servers >= 1 then
+            local RandomPlace = Servers[math.random(1, #Servers)]
+            if not FileSettings.Servers then
+                FileSettings.Servers = {}
+            end
+            if table.find(FileSettings.Servers, RandomPlace.JobID) then
+                continue
+            end
+            if #FileSettings.Servers >= 7 then
+                table.remove(FileSettings.Servers, table.find(FileSettings.Servers, FileSettings.Servers[1]))
+            end
+            table.insert(FileSettings.Servers, RandomPlace.JobID)
+            Save()
+            if FileSettings.Sniper then
+                TeleportService:TeleportToPlaceInstance(RandomPlace.PlaceID, RandomPlace.JobID, LocalPlayer)
+            end
+            task.wait(1.5)
+        else
+            if FileSettings.Sniper then
+                GrabIDs()
+                return Serverhop()
+            end
+        end
+    end
     task.wait(1)
 end
 
@@ -1563,7 +1592,7 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
         local xDistance = math.abs(BoothModel.Pets.Position.X - CenterX)
         return yPriority, xDistance
     end
-    ClearOwnBoothListings = function()
+    local function ClearOwnBoothListings()
         local removed = 0
         pcall(function()
             local listingIds = {}
@@ -1676,9 +1705,6 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
 
     
     local function ProcessItem(Name, Data)
-        if SwitchingServers then
-            return
-        end
         local FindInfo = GenerateFindInfo(Name, Data)
         if Data.AllTypes == nil and not FindInfo.Rainbow and not FindInfo.Golden and not FindInfo.Shiny then
             FindInfo.AllTypes = true
@@ -1831,7 +1857,19 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             table.insert(Keys, k)
         end
         local lastHugeCheck = 0
+        local RepriceMinutes = (Settings.Seller["Reprice Minutes"] ~= nil) and tonumber(Settings.Seller["Reprice Minutes"]) or 20
+        local RepriceInterval = (RepriceMinutes and RepriceMinutes > 0) and (RepriceMinutes * 60) or 0
+        local lastRepriceTime = os.time()
         while task.wait() and Settings.Seller.Active do
+            -- Set lai gia (re-price) toan bo booth theo RAP moi sau moi 20 phut (mac dinh)
+            if RepriceInterval > 0 and (os.time() - lastRepriceTime) >= RepriceInterval then
+                lastRepriceTime = os.time()
+                warn("[Plaza Plus]: Da du " .. tostring(RepriceMinutes) .. " phut -> claim mail, go booth & set lai gia theo RAP moi!")
+                ClaimAllMailSafe()
+                table.clear(BlacklistedUIDs)
+                ClearOwnBoothListings()
+                task.wait(0.8)
+            end
             for _, Name in ipairs(Keys) do
                 local Data = Settings.Seller.Items[Name]
                 ProcessItem(Name, Data)
@@ -1898,15 +1936,20 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
                     FileSettings.SellerTime = os.time()
                 end
             end
-            if not FileSettings.Seller then
-                SwitchingServers = true
+            local SwitchServerSettings = Settings.Seller["Switch Servers"] or {}
+            local MinPlayers = tonumber(SwitchServerSettings.MinPlayers) or 12
+            local LowPopulation = #Players:GetPlayers() < MinPlayers
+            if (UI["Switch Servers"] and UI["Teleport Delay"] and ((os.time() - StartingTime) >= UI["Teleport Delay"] or LowPopulation)) or not FileSettings.Seller then
+                if LowPopulation then
+                    warn("[Plaza Plus]: Server population below " .. MinPlayers .. "; serverhopping...")
+                end
                 -- Go sach booth truoc khi hop server de server khong luu snapshot RAP cu
                 ClearOwnBoothListings()
                 pcall(function()
                     Library.Network.Invoke("Booths_UnclaimBooth")
                 end)
                 GrabIDs()
-                return Serverhop()
+                return Serverhop(true)
             end
         end
     end)
