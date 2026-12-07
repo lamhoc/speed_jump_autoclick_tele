@@ -646,7 +646,7 @@ local function ValidateItem(BoothItem, WantedItem)
 end
 
 local function GenerateFindInfo(Name, Data)
-    local FindInfo = {Class, Rainbow, Golden, Shiny, Tier, ID, Display, AllTypes}
+    local FindInfo = {Class = Data and Data.Class or nil, Rainbow = nil, Golden = nil, Shiny = nil, Tier = nil, ID = Name, Display = Name, AllTypes = nil, AllTiers = nil}
     FindInfo.ID = Name
     FindInfo.AllTypes = Data and Data.AllTypes == true or nil
     FindInfo.AllTiers = Data and Data.AllTiers == true or nil
@@ -666,29 +666,64 @@ local function GenerateFindInfo(Name, Data)
     if Tier then
         FindInfo.Tier = tonumber(Tier)
         Name = Main.." "..ConvertRoman(FindInfo.Tier)
-    elseif Name:find("(%u+)%s*$") then
-        FindInfo.Tier = tonumber(ConvertNumerals(Name:match("(%u+)%s*$")))
+    elseif Name:find("%s+(%u+)%s*$") then
+        local romanStr = Name:match("%s+(%u+)%s*$")
+        local romanVal = romanStr and tonumber(ConvertNumerals(romanStr)) or nil
+        if romanVal and romanVal > 0 then
+            FindInfo.Tier = romanVal
+        end
     end
     FindInfo.Display = Name
+    local matched = false
     for Class, List in next, ItemList do
         if Data and Data.Class and Data.Class ~= Class then
             continue
         end
         if ItemList[Class][Name] then
-            Data = ItemList[Class][Name]
+            local Entry = ItemList[Class][Name]
             FindInfo.Class = Class
-            FindInfo.ID = Data.ID
-            FindInfo.Icon = Data.Icon
+            FindInfo.ID = Entry.ID
+            FindInfo.Icon = Entry.Icon
             if Class ~= "Pet" and Class ~= "Hoverboard" and Class ~= "Card" and Class ~= "Fruit" then
                 FindInfo.Rainbow = nil
                 FindInfo.Golden = nil
                 FindInfo.Shiny = nil
-                if Data.Tier and not FindInfo.Tier then
-                    FindInfo.Tier = Data.Tier
+                if Entry.Tier and not FindInfo.Tier then
+                    FindInfo.Tier = Entry.Tier
                 end
             end
+            matched = true
             break
         end
+    end
+    -- Fallback for tiered items written by base ID without Roman tier (e.g. "Box Drops Boost", "Customer Rarity Boost")
+    if not matched then
+        for Class, List in next, ItemList do
+            if Data and Data.Class and Data.Class ~= Class then
+                continue
+            end
+            for _, Entry in next, List do
+                if type(Entry) == "table" and Entry.ID == Name then
+                    FindInfo.Class = Class
+                    FindInfo.ID = Entry.ID
+                    FindInfo.Icon = Entry.Icon
+                    if Class ~= "Pet" and Class ~= "Hoverboard" and Class ~= "Card" and Class ~= "Fruit" then
+                        FindInfo.Rainbow = nil
+                        FindInfo.Golden = nil
+                        FindInfo.Shiny = nil
+                    end
+                    if not FindInfo.Tier and (Data == nil or Data.AllTiers == nil) then
+                        FindInfo.AllTiers = true
+                    end
+                    matched = true
+                    break
+                end
+            end
+            if matched then break end
+        end
+    end
+    if not FindInfo.Tier and (Data == nil or Data.AllTiers == nil) then
+        FindInfo.AllTiers = true
     end
     return FindInfo
 end
@@ -752,7 +787,7 @@ local function DetermineTrend(Data)
     end
 end
 
-local function FindItemsInBooth(Name, Class)
+local function FindItemsInBooth(Name, Class, Tier)
     local ItemCount = 0
     local BoothCount = 0
     for _, Users in next, Booths do
@@ -765,7 +800,8 @@ local function FindItemsInBooth(Name, Class)
                     if Name and Class then
                         for PetUID, PetInfo in next, InfoValues do
                             local PetData = PetInfo.Item._data
-                            if PetData["id"] == Name and PetInfo.Item.Class.Name == Class then
+                            local tierMatch = (Tier == nil) or (tonumber(PetData["tn"]) == tonumber(Tier))
+                            if PetData["id"] == Name and PetInfo.Item.Class.Name == Class and tierMatch then
                                 if PetData["_am"] then
                                     ItemCount = ItemCount + PetData["_am"]
                                 else
@@ -820,16 +856,15 @@ local function FindItem(Data, ReturnAmount)
 
     for _, Inventory in pairs(Inventories) do
         if not Inventory or not Inventory._byUID then
-            print("[Plaza Plus]: Cannot scan for: " .. (Data.Class or "All Classes"))
-            return
+            continue
         end
 
         for UID, ItemTable in pairs(Inventory._byUID) do
             if not ReturnAmount then
                 LastUIDs = LastUIDs or {}
                 if table.find(LastUIDs, UID) then
-                    local BoothCount, ItemCount = FindItemsInBooth(ItemTable.GetId and ItemTable:GetId(), ItemTable.GetClass and ItemTable:GetClass() or ItemTable.Class and ItemTable.Class.Name or Data.Class or "Pet")
-                    if ItemCount >= 1 then
+                    local BoothCount, ItemCount = FindItemsInBooth(ItemTable.GetId and ItemTable:GetId(), ItemTable.GetClass and ItemTable:GetClass() or ItemTable.Class and ItemTable.Class.Name or Data.Class or "Pet", ItemTable._data and ItemTable._data["tn"])
+                    if ItemCount and ItemCount >= 1 then
                         continue
                     else
                         table.remove(LastUIDs, table.find(LastUIDs, UID))
@@ -956,18 +991,42 @@ local function GenerateDescription()
 end
 
 local function ClaimAllMailSafe()
-    local ok = pcall(function()
-        Library.Network.Invoke("Mailbox: Claim All")
-    end)
-    if not ok then
-        pcall(function()
-            local net = ReplicatedStorage:FindFirstChild("Network")
-            local rem = net and net:FindFirstChild("Mailbox: Claim All")
-            if rem then
-                rem:InvokeServer()
-            end
+    pcall(function()
+        -- 1. Refresh inbox via Mailbox: Request first so server syncs pending gifts/mail
+        local okReq, reqData = pcall(function()
+            return Library.Network.Invoke("Mailbox: Request")
         end)
-    end
+        local inbox = (okReq and type(reqData) == "table" and type(reqData.Inbox) == "table") and reqData.Inbox or nil
+        if inbox and #inbox == 0 then
+            return
+        end
+
+        -- 2. Try Mailbox: Claim All first
+        local okAll, claimedAll = pcall(function()
+            return Library.Network.Invoke("Mailbox: Claim All")
+        end)
+        if okAll and claimedAll then
+            warn("[Plaza Plus]: Da claim toan bo mail (" .. tostring(inbox and #inbox or "all") .. ")!")
+            return
+        end
+
+        -- 3. Fallback: claim individual mail UIDs if Claim All returned false while inbox had entries
+        if inbox and #inbox > 0 then
+            local uids = {}
+            for _, mail in ipairs(inbox) do
+                local mid = type(mail) == "table" and (mail.uuid or mail.uid or mail.id or mail._id)
+                if mid then table.insert(uids, mid) end
+            end
+            if #uids > 0 then
+                local okSingle, resSingle = pcall(function()
+                    return Library.Network.Invoke("Mailbox: Claim", uids)
+                end)
+                if okSingle and resSingle then
+                    warn("[Plaza Plus]: Da claim " .. tostring(#uids) .. " mail (fallback)!")
+                end
+            end
+        end
+    end)
 end
 
 task.spawn(function()
@@ -1733,7 +1792,13 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             }
             PriceData.RealPrice = tonumber(type(Data.Price) == "string" and (not PriceData.IsPercentage and RemoveSuffix(Data.Price) or Data.Price:gsub("%D", "")) or Data.Price)
             if PriceData.IsPercentage or PriceData.AboveRAP or PriceData.NegativePrice then
-                local NewItem = Library.Items.Types[ItemData.Class](ItemData.ID)
+                local itemCtor = (Types and Types.Types and Types.Types[ItemData.Class]) or (Library.Items and Library.Items.Types and Library.Items.Types[ItemData.Class])
+                if not itemCtor then
+                    BlacklistedUIDs[UID] = true
+                    warn("[Plaza Plus]: Skip unsupported class -> " .. tostring(ItemData.Class))
+                    continue
+                end
+                local NewItem = itemCtor(ItemData.ID)
                 if ItemData.Golden then NewItem:SetGolden() end
                 if ItemData.Rainbow then NewItem:SetRainbow() end
                 if ItemData.Shiny then NewItem:SetShiny(true) end
@@ -1797,7 +1862,7 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             if PriceData.RealPrice * Amount >= RemoveSuffix("100b") then
                 Amount = math.floor(RemoveSuffix("100b") / PriceData.RealPrice)
             end
-            local BoothSlots, ItemSlots = FindItemsInBooth(FindInfo.ID, FindInfo.Class)
+            local BoothSlots, ItemSlots = FindItemsInBooth(ItemData.ID, ItemData.Class, ItemData.Tier)
             if Data.Amount and ItemSlots and ItemSlots >= Data.Amount then
                 return
             end
