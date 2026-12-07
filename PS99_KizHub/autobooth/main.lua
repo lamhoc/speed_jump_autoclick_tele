@@ -990,32 +990,51 @@ local function GenerateDescription()
     return Adjective .. " " .. Noun
 end
 
+local MailClaimInFlight = false
+local MailClaimStartedAt = 0
+
 local function ClaimAllMailSafe()
-    pcall(function()
-        -- 1. Refresh inbox via Mailbox: Request first so server syncs pending gifts/mail
-        local okReq, reqData = pcall(function()
-            return Library.Network.Invoke("Mailbox: Request")
-        end)
-        local inbox = (okReq and type(reqData) == "table" and type(reqData.Inbox) == "table") and reqData.Inbox or nil
-        if inbox and #inbox == 0 then
-            return
-        end
+    local now = os.clock()
+    if MailClaimInFlight and (now - MailClaimStartedAt) < 15 then
+        return
+    end
+    MailClaimInFlight = true
+    MailClaimStartedAt = now
 
-        -- 2. Try Mailbox: Claim All first
-        local okAll, claimedAll = pcall(function()
-            return Library.Network.Invoke("Mailbox: Claim All")
-        end)
-        if okAll and claimedAll then
-            warn("[Plaza Plus]: Da claim toan bo mail (" .. tostring(inbox and #inbox or "all") .. ")!")
-            return
-        end
+    -- Always run in isolated task.spawn so a hung RemoteFunction Invoke can NEVER freeze the 30s loop!
+    task.spawn(function()
+        pcall(function()
+            local totalRounds = 0
+            -- 1. Call Mailbox: Claim All directly (up to 3 rounds in case >50 mails are stacked)
+            for _ = 1, 3 do
+                local okAll, claimedAll = pcall(function()
+                    return Library.Network.Invoke("Mailbox: Claim All")
+                end)
+                if okAll and claimedAll == true then
+                    totalRounds = totalRounds + 1
+                    task.wait(0.8)
+                else
+                    break
+                end
+            end
+            if totalRounds > 0 then
+                warn("[Plaza Plus]: Da claim toan bo mail (" .. tostring(totalRounds) .. " dot)!")
+                return
+            end
 
-        -- 3. Fallback: claim individual mail UIDs if Claim All returned false while inbox had entries
-        if inbox and #inbox > 0 then
+            -- 2. Fallback: verify via Mailbox: Request & claim remaining UIDs via Mailbox: Claim
+            local okReq, reqData = pcall(function()
+                return Library.Network.Invoke("Mailbox: Request")
+            end)
+            local inbox = (okReq and type(reqData) == "table" and type(reqData.Inbox) == "table") and reqData.Inbox or nil
+            if not inbox then return end
+
             local uids = {}
-            for _, mail in ipairs(inbox) do
-                local mid = type(mail) == "table" and (mail.uuid or mail.uid or mail.id or mail._id)
-                if mid then table.insert(uids, mid) end
+            for _, mail in pairs(inbox) do
+                if type(mail) == "table" then
+                    local mid = mail.uuid or mail.uid or mail.id or mail._id
+                    if mid then table.insert(uids, mid) end
+                end
             end
             if #uids > 0 then
                 local okSingle, resSingle = pcall(function()
@@ -1025,25 +1044,28 @@ local function ClaimAllMailSafe()
                     warn("[Plaza Plus]: Da claim " .. tostring(#uids) .. " mail (fallback)!")
                 end
             end
-        end
+        end)
+        MailClaimInFlight = false
     end)
 end
 
 task.spawn(function()
-    -- Claim mail immediately on startup, then every 30s (pcall-isolated so the loop never dies)
+    -- Claim mail immediately on startup, then every 30s (non-blocking spawns so neither mail nor diamond sendout can ever hang!)
     ClaimAllMailSafe()
     while task.wait(30) do
         ClaimAllMailSafe()
-        pcall(function()
-            if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" then
-                local targetUser = tostring(UI["Diamonds Sendout"].Username):match("^%s*(.-)%s*$")
-                if targetUser ~= "" and string.lower(targetUser) ~= string.lower(LocalPlayer.Name) and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
-                    local Cost = GetMailCost()
-                    if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
-                        Library.Network.Invoke("Mailbox: Send", targetUser, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+        task.spawn(function()
+            pcall(function()
+                if UI["Diamonds Sendout"] and UI["Diamonds Sendout"].Username ~= "" then
+                    local targetUser = tostring(UI["Diamonds Sendout"].Username):match("^%s*(.-)%s*$")
+                    if targetUser ~= "" and string.lower(targetUser) ~= string.lower(LocalPlayer.Name) and GetDiamonds() >= UI["Diamonds Sendout"].Amount then
+                        local Cost = GetMailCost()
+                        if Library.CurrencyCmds.CanAfford(table.find({PETSGO.Pro, PETSGO.Normal}, game.PlaceId) and "Coins" or "Diamonds", math.floor(Cost)) then
+                            Library.Network.Invoke("Mailbox: Send", targetUser, GenerateDescription(), "Currency", GetDiamonds(true), GetDiamonds()-Cost)
+                        end
                     end
                 end
-            end
+            end)
         end)
     end
 end)
@@ -1922,10 +1944,16 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             table.insert(Keys, k)
         end
         local lastHugeCheck = 0
+        local lastMailHeartbeat = 0
         local RepriceMinutes = (Settings.Seller["Reprice Minutes"] ~= nil) and tonumber(Settings.Seller["Reprice Minutes"]) or 20
         local RepriceInterval = (RepriceMinutes and RepriceMinutes > 0) and (RepriceMinutes * 60) or 0
         local lastRepriceTime = os.time()
         while task.wait() and Settings.Seller.Active do
+            -- Backup non-blocking mail claim heartbeat every 45s right inside Seller loop
+            if (os.time() - lastMailHeartbeat) >= 45 then
+                lastMailHeartbeat = os.time()
+                ClaimAllMailSafe()
+            end
             -- Set lai gia (re-price) toan bo booth theo RAP moi sau moi 20 phut (mac dinh)
             if RepriceInterval > 0 and (os.time() - lastRepriceTime) >= RepriceInterval then
                 lastRepriceTime = os.time()
