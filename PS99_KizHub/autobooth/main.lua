@@ -89,8 +89,45 @@ local FileSettings = {}
 local OGFileSettings = {}
 local FolderPath = "System Exodus/" .. (table.find({PETSGO.Normal, PETSGO.Pro}, game.PlaceId) and "PETS GO" or "Pet Simulator 99")
 local FileName = FolderPath .. "/" .. LocalPlayer.Name .. " Plaza Plus.cfg"
+local SettingsBackupFile = FolderPath .. "/" .. LocalPlayer.Name .. " Plaza Plus Settings.json"
 if not isfolder("System Exodus") then makefolder("System Exodus") end
 if not isfolder(FolderPath) then makefolder(FolderPath) end
+
+-- Persist user Settings so queue_on_teleport restores exact config automatically after EVERY serverhop!
+local function hasValidSettings(tbl)
+    return type(tbl) == "table" and (type(tbl.Seller) == "table" or type(tbl.Sniper) == "table")
+end
+if hasValidSettings(Settings) then
+    pcall(function()
+        writefile(SettingsBackupFile, HttpService:JSONEncode(Settings))
+    end)
+elseif isfile(SettingsBackupFile) then
+    local okLoad, restored = pcall(function()
+        return HttpService:JSONDecode(readfile(SettingsBackupFile))
+    end)
+    if okLoad and hasValidSettings(restored) then
+        Settings = restored
+        if type(getgenv) == "function" then
+            getgenv().Settings = restored
+        end
+        warn("[Plaza Plus]: Da tu dong khoi phuc Settings sau khi hop server!")
+    end
+end
+
+local QueuedForTeleport = false
+local function QueueSelfOnTeleport()
+    if QueuedForTeleport then return end
+    local qot = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport) or (fluxus and fluxus.queue_on_teleport)
+    if type(qot) ~= "function" then return end
+    QueuedForTeleport = true
+    local loaderUrl = (type(getgenv) == "function" and type(getgenv().AutoBoothURL) == "string" and getgenv().AutoBoothURL ~= "" and getgenv().AutoBoothURL)
+        or "https://raw.githubusercontent.com/lamhoc/speed_jump_autoclick_tele/main/PS99_KizHub/autobooth/main.lua"
+    pcall(function()
+        qot(string.format('task.wait(2)\nloadstring(game:HttpGet(%q))()', loaderUrl))
+    end)
+end
+QueueSelfOnTeleport()
+
 if not isfile(FileName) then writefile(FileName, HttpService:JSONEncode(DefaultSettings)) end
 local function LoadSettings()
     local success, result = pcall(function()
@@ -549,6 +586,7 @@ local function Serverhop(NotPlaza)
         FileSettings.LastJoinedServers = Servers
         Save()
         
+        QueueSelfOnTeleport()
         local Success, Error = pcall(function()
             TeleportService:TeleportToPlaceInstance(RandomServer.PlaceID, RandomServer.JobID, LocalPlayer)
         end)
@@ -560,6 +598,7 @@ local function Serverhop(NotPlaza)
 end
 if not table.find({PS99.Normal, PS99.Pro, PETSGO.Normal, PETSGO.Pro}, game.PlaceId) then
     warn("[Plaza Plus]: Incorrect Server, serverhopping...")
+    QueueSelfOnTeleport()
     while task.wait() do
         task.spawn(function()
             Library.Network.Invoke("Travel to Trading Plaza")
@@ -815,7 +854,7 @@ local function FindItemsInBooth(Name, Class, Tier)
             end
         end
     end
-    return nil
+    return 0, 0
 end
 
 local function IsSpecialCase(item, keyword)
@@ -1914,7 +1953,8 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
                     Amount = Amount - MaxAmount
                 else
                     yessir = yessir + 1
-                    table.remove(LastUIDs, table.find(LastUIDs, UID))
+                    local uidIdx = table.find(LastUIDs, UID)
+                    if uidIdx then table.remove(LastUIDs, uidIdx) end
                     warn("[Plaza Plus]: FAILED to add item:", ItemData.ID, "x" .. math.min(Amount, MaxAmount))
                 end
                 if yessir >= 3 then
@@ -1965,7 +2005,10 @@ if Settings.Seller and Settings.Seller.Active and FileSettings.Seller then
             end
             for _, Name in ipairs(Keys) do
                 local Data = Settings.Seller.Items[Name]
-                ProcessItem(Name, Data)
+                local okProc, errProc = pcall(ProcessItem, Name, Data)
+                if not okProc then
+                    warn("[Plaza Plus]: ProcessItem error (" .. tostring(Name) .. "): " .. tostring(errProc))
+                end
             end
             -- Kiem tra het Huge (ca trong tui lan tren booth) -> chi tag Discord 1 lan, tu reset neu duoc bom them Huge
             if UI["URL"] and (os.time() - lastHugeCheck) >= 15 then
