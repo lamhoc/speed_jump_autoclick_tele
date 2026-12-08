@@ -1,4 +1,11 @@
 local Settings = (type(getgenv) == 'function' and getgenv().Settings) or _G.Settings or Settings or {}
+if type(getgenv) == "function" then
+    if getgenv().__AutoBoothLoadedJob == game.JobId and game.JobId ~= "" then
+        warn("[Plaza Plus]: Script da dang chay trong server nay, bo qua chay trung!")
+        return
+    end
+    getgenv().__AutoBoothLoadedJob = game.JobId
+end
 
 
 local timer = tick()
@@ -126,7 +133,6 @@ local function QueueSelfOnTeleport()
         qot(string.format('task.wait(2)\nloadstring(game:HttpGet(%q))()', loaderUrl))
     end)
 end
-QueueSelfOnTeleport()
 
 if not isfile(FileName) then writefile(FileName, HttpService:JSONEncode(DefaultSettings)) end
 local function LoadSettings()
@@ -287,8 +293,8 @@ local function ColorizeConsole()
 end
 
 task.spawn(function()
-    while task.wait() do
-        ColorizeConsole()
+    while task.wait(2) do
+        pcall(ColorizeConsole)
     end
 end)
 
